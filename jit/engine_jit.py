@@ -25,15 +25,40 @@ def _patch_dispersion_score(patch_tokens, eps=1e-8):
 
 
 def _uniform_loss_score(patch_tokens, t=2.0, max_tokens=8192, eps=1e-12):
-    """Wang-Isola style uniformity loss on normalized tokens."""
-    z = F.normalize(patch_tokens.to(torch.float32).reshape(-1, patch_tokens.shape[-1]), dim=-1)
-    if max_tokens is not None and max_tokens > 0 and z.size(0) > max_tokens:
-        idx = torch.randperm(z.size(0), device=z.device)[:max_tokens]
-        z = z[idx]
-    if z.size(0) < 2:
+    """
+    Modified Wang-Isola style uniformity loss on normalized tokens.
+    Calculates intra-image (within L) uniformity first, then averages over the batch (B).
+    """
+    B, L, D = patch_tokens.shape
+    z = F.normalize(patch_tokens.to(torch.float32), dim=-1) # 保持 [B, L, D] 形状
+
+    # 如果单张图的 Token 数量过多（虽然对于 DiT 来说一般 L 不会超过 8192），进行降采样防 OOM
+    if max_tokens is not None and max_tokens > 0 and L > max_tokens:
+        idx = torch.randperm(L, device=z.device)[:max_tokens]
+        z = z[:, idx, :]
+        L = max_tokens
+
+    if L < 2:
         return torch.tensor(float('nan'), device=patch_tokens.device, dtype=torch.float32)
-    dist2 = torch.pdist(z, p=2).square()
-    return torch.log(torch.exp(-t * dist2).mean().clamp_min(eps))
+
+    # 1. 计算 Batch 内每张图内部 Token 的两两欧式距离平方 -> Shape: [B, L, L]
+    dist2 = torch.cdist(z, z, p=2).square()
+
+    # 2. 构造掩码：排除自己和自己的距离计算（对角线元素）
+    # torch.eye 生成对角线为1的矩阵，取反后对角线为 False，其余为 True
+    mask = ~torch.eye(L, dtype=torch.bool, device=z.device).unsqueeze(0) # [1, L, L]
+
+    # 3. 计算排斥势能
+    exp_dist = torch.exp(-t * dist2)
+
+    # 4. 对每张图片求 L 内部的 Uniformity
+    # 仅累加非对角线元素，并除以有效元素个数 L * (L - 1)
+    uniformity_per_image = (exp_dist * mask).sum(dim=(1, 2)) / (L * (L - 1))
+
+    # 5. 求 Log 后，再对 Batch (B 维度) 求均值
+    loss = torch.log(uniformity_per_image.clamp_min(eps)).mean()
+
+    return loss
 
 
 def train_one_epoch(
@@ -316,7 +341,7 @@ def evaluate(model_without_ddp, args, epoch, batch_size=64, log_writer=None):
                 f'eval/is{postfix}': inception_score
             }, step=epoch*1000)
 
-        shutil.rmtree(save_folder)
+        # shutil.rmtree(save_folder)
 
     torch.distributed.barrier()
 

@@ -70,7 +70,7 @@ class SILoss:
 
         return alpha_t, sigma_t, d_alpha_t, d_sigma_t
 
-    def __call__(self, model, images, model_kwargs=None, zs=FileNotFoundError):
+    def __call__(self, model, images, model_kwargs=None, zs=None, cls_tokens=None):
         if model_kwargs is None:
             model_kwargs = {}
 
@@ -106,11 +106,15 @@ class SILoss:
         # loop across different projection losses [e.g. cosine, nt-xent, p2p-gram-cossim]
         for proj_loss_name, proj_loss_fn, coeff in zip(self.projection_loss_type, self.projection_loss, self.proj_coeff):
             proj_loss = torch.tensor(0.0, device=images.device, dtype=images.dtype)
-            if len(zs) > 0 and len(zs_tilde) > 0:
+            if zs is not None and zs_tilde is not None and len(zs) > 0 and len(zs_tilde) > 0:
+                has_cls = cls_tokens is not None and len(cls_tokens) == len(zs)
                 # loop across different encoders
-                for z, z_tilde, z_tilde_original in zip(zs, zs_tilde, zs_tilde_original):
-                    # NOTE: We pass vision_feats, projected_sit_feats, and unprojected_sit_feats, but the last one might not be used
-                    proj_loss = proj_loss + proj_loss_fn(z, z_tilde, z_tilde_original)
+                for i, (z, z_tilde, z_tilde_original) in enumerate(zip(zs, zs_tilde, zs_tilde_original)):
+                    kwargs = {}
+                    if has_cls:
+                        kwargs['cls_token'] = cls_tokens[i]
+                    proj_loss = proj_loss + proj_loss_fn(z, z_tilde, z_tilde_original, **kwargs)
+                    
                 proj_loss /= len(zs)
             proj_loss_dict[proj_loss_name] = proj_loss.detach().item()
             proj_loss_dict[f"{proj_loss_name}_weighted"] = proj_loss.detach().item() * coeff

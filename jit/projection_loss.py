@@ -747,3 +747,23 @@ class GlobalAnchorCosine(ProjectionLoss):
         loss = (patch_loss * weights).mean()
 
         return loss
+
+
+
+@register_loss("gram_matching")
+class GramMatchingLoss(ProjectionLoss):
+    def __init__(self, **kwargs):
+        super().__init__()
+
+    def forward(self, zs, zs_tilde, **kwargs):
+        self._check(zs, zs_tilde)
+        
+        s_norm = F.normalize(zs_tilde, dim=-1)
+        t_norm = F.normalize(zs, dim=-1)
+        
+        gram_s = torch.bmm(s_norm, s_norm.transpose(1, 2))
+        gram_t = torch.bmm(t_norm, t_norm.transpose(1, 2))
+        
+        loss = F.mse_loss(gram_s, gram_t)
+        
+        return loss

@@ -307,6 +307,7 @@ def main(args):
             with torch.no_grad():
                 x = sample_posterior(x, latents_scale=latents_scale, latents_bias=latents_bias)
                 zs = []
+                cls_tokens = []
                 with accelerator.autocast():
                     for encoder in encoders:
                         # Preprocess the image using encoder's built-in method
@@ -328,10 +329,11 @@ def main(args):
 
                         # append to list
                         zs.append(z)
+                        cls_tokens.append(features['x_norm_clstoken'])
 
             with accelerator.accumulate(model):
                 model_kwargs = dict(y=labels)
-                loss, proj_loss, loss_dict = loss_fn(model, x, model_kwargs, zs=zs)
+                loss, proj_loss, loss_dict = loss_fn(model, x, model_kwargs, zs=zs, cls_tokens=cls_tokens)
                 loss_mean = loss.mean()
                 proj_loss_mean = proj_loss.mean()
                 loss = loss_mean + proj_loss_mean
@@ -345,10 +347,13 @@ def main(args):
                 optim_step_fn()
 
                 if accelerator.sync_gradients and global_step % args.ema_update_freq == 0:
-                    unwrapped_model = accelerator.unwrap_model(model)
+                    # 手动解包 DDP，绕过 accelerate 的 Bug
+                    unwrapped_model = model.module if hasattr(model, "module") else model
+                    # 使用 hasattr 安全提取原始模型，兼容不同版本的 torch.compile
+                    base_model = unwrapped_model._orig_mod if hasattr(unwrapped_model, "_orig_mod") else unwrapped_model
                     update_ema(
                         ema,
-                        unwrapped_model._orig_mod if args.compile else unwrapped_model,
+                        base_model,
                         decay=args.ema_decay
                     )
             
@@ -358,8 +363,8 @@ def main(args):
                 global_step += 1                
             if global_step % args.checkpointing_steps == 0 and global_step > 0:
                 if accelerator.is_main_process:
-                    unwrapped_model = accelerator.unwrap_model(model)
-                    original_model = unwrapped_model._orig_mod if args.compile else unwrapped_model
+                    unwrapped_model = model.module if hasattr(model, "module") else model
+                    original_model = unwrapped_model._orig_mod if hasattr(unwrapped_model, "_orig_mod") else unwrapped_model
 
                     checkpoint = {
                         "model": original_model.state_dict(),
